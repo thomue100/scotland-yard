@@ -1,6 +1,9 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { DetectiveAiStrategyService } from './detective-ai-strategy.service';
 import { DetectiveOmniscientDijkstraStrategyService } from './detective-omniscient-dijkstra-strategy.service';
+import { DetectiveBayesianStrategyService } from './detective-bayesian-strategy.service';
+import { DetectiveGreedyUncoordinatedStrategyService } from './detective-greedy-uncoordinated-strategy.service';
+import { DetectiveZoneControlStrategyService } from './detective-zone-control-strategy.service';
 import { MisterXNaiveStrategyService } from './mister-x-naive-strategy.service';
 import { MisterXHeuristicStrategyService } from './mister-x-heuristic-strategy.service';
 import { DetectiveStrategy, MisterXStrategy } from './strategy.types';
@@ -30,12 +33,21 @@ export class AiStrategyRegistryService {
 
   constructor(
     detectiveAi: DetectiveAiStrategyService,
+    detectiveBayesian: DetectiveBayesianStrategyService,
+    detectiveZoneControl: DetectiveZoneControlStrategyService,
+    detectiveGreedyUncoordinated: DetectiveGreedyUncoordinatedStrategyService,
     detectiveOmniscient: DetectiveOmniscientDijkstraStrategyService,
     misterXNaive: MisterXNaiveStrategyService,
     misterXHeuristic: MisterXHeuristicStrategyService
   ) {
     // Neue Strategien künftig einfach hier in die Arrays aufnehmen.
-    this.detectiveStrategies = [detectiveAi, detectiveOmniscient];
+    this.detectiveStrategies = [
+      detectiveAi,
+      detectiveBayesian,
+      detectiveZoneControl,
+      detectiveGreedyUncoordinated,
+      detectiveOmniscient
+    ];
     this.misterXStrategies = [misterXHeuristic, misterXNaive];
 
     this.selectedDetectiveId.set(this.detectiveStrategies[0].id);
