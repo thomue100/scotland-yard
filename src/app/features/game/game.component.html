@@ -37,7 +37,7 @@
         </select>
       </label>
 
-      <label class="reveal-toggle">
+      <label class="reveal-toggle" *ngIf="devModeEnabled">
         <input
           type="checkbox"
           [checked]="devOptions().alwaysRevealMisterX"
@@ -115,6 +115,18 @@
               Zweiter Teilzug ab Station {{ doubleMoveFirstStep.to }}: Verkehrsmittel wählen, dann Ziel klicken.
             </div>
           </ng-container>
+
+          <div class="transport-choice" *ngIf="pendingTransportChoice as choices">
+            <div class="hint">
+              Station {{ choices[0].to }} ist mit mehreren Verkehrsmitteln erreichbar – welches Ticket?
+            </div>
+            <div class="toolbar__buttons">
+              <button type="button" *ngFor="let c of choices" (click)="choosePendingTransport(c)">
+                {{ transportLabel(c.transport) }}
+              </button>
+              <button type="button" (click)="cancelPendingTransport()">Abbrechen</button>
+            </div>
+          </div>
 
           <button
             type="button"

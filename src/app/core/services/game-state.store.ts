@@ -20,7 +20,7 @@ const INITIAL_STATE: GameState = {
   winner: null,
   humanRole: 'misterX',
   devOptions: {
-    alwaysRevealMisterX: true // Entwicklungsmodus: siehe SetupComponent-Checkbox
+    alwaysRevealMisterX: false // Entwicklungsmodus: siehe SetupComponent-Checkbox
   }
 };
 

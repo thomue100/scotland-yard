@@ -27,16 +27,16 @@
       <label class="field">
         Anzahl Detektive
         <select [(ngModel)]="detectiveCount" (ngModelChange)="onDetectiveCountChange()">
-          <option [value]="2">2</option>
-          <option [value]="3">3</option>
-          <option [value]="4">4</option>
-          <option [value]="5">5</option>
+          <option [ngValue]="2">2</option>
+          <option [ngValue]="3">3</option>
+          <option [ngValue]="4">4</option>
+          <option [ngValue]="5">5</option>
         </select>
       </label>
 
       <label class="checkbox-field">
         <input type="checkbox" [(ngModel)]="alwaysRevealMisterX" />
-        Mister X immer sichtbar (Entwicklungsmodus – später deaktivieren)
+        Mister X immer sichtbar (Entwicklungsmodus – verrät seine Position)
       </label>
     </div>
 
@@ -52,15 +52,20 @@
         Detektiv {{ s.color }} – Start
         <input type="number" [(ngModel)]="s.startStation" min="1" [max]="maxStation" />
       </div>
-      <button type="button" class="secondary" (click)="regenerateSlots()">Neu auslosen</button>
+      <button type="button" class="secondary" (click)="regenerateSlots()">Startkarten neu ziehen</button>
       <p class="hint">
-        Tipp: Trage hier die Nummern deiner physischen Startkarten ein, wenn du die
-        Originalverteilung nutzen möchtest.
+        Die Startpunkte werden wie im Original aus den Startkarten gezogen. Du kannst sie
+        auch von Hand ändern, z. B. auf die Nummern deiner physischen Startkarten.
       </p>
+      <ul class="errors" *ngIf="validationErrors.length > 0">
+        <li *ngFor="let error of validationErrors">{{ error }}</li>
+      </ul>
     </div>
   </div>
 
-  <button type="button" class="primary" (click)="submit()">Spiel starten</button>
+  <button type="button" class="primary" [disabled]="validationErrors.length > 0" (click)="submit()">
+    Spiel starten
+  </button>
 </div>
 
 <div class="rulebook-overlay" *ngIf="rulebookOpen" (click)="toggleRulebook()">

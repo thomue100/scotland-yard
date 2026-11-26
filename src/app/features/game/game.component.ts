@@ -52,6 +52,19 @@ export class GameComponent {
   /** Klartext-Begründungen der KI-Entscheidungen, neueste zuerst (siehe DetectiveAiStrategyService). */
   aiDecisionLog: string[] = [];
 
+  /**
+   * Detektiv-Klick auf eine Station, die mit mehreren Verkehrsmitteln erreichbar ist
+   * (z. B. Taxi UND Bus): statt implizit irgendein Ticket zu verbrauchen, wird hier
+   * nachgefragt, welches Ticket abgegeben werden soll.
+   */
+  pendingTransportChoice: MoveOption[] | null = null;
+
+  /** Die Sichtbarkeits-Checkbox im Spiel gibt es nur, wenn sie im Setup aktiviert wurde. */
+  devModeEnabled = false;
+
+  /** Handle des geplanten KI-Zugs – verhindert parallele KI-Abläufe (z. B. nach "Neues Spiel"). */
+  private aiTimer: ReturnType<typeof setTimeout> | null = null;
+
   readonly TransportType = TransportType;
 
   readonly round = computed(() => this.store.round());
@@ -77,6 +90,8 @@ export class GameComponent {
   // ---------------------------------------------------------------------
 
   onStartGame(config: NewGameConfig): void {
+    this.cancelAiTimer();
+    this.devModeEnabled = config.alwaysRevealMisterX;
     this.engine.startNewGame(
       config.variant,
       config.detectiveSetup,
@@ -92,6 +107,7 @@ export class GameComponent {
   }
 
   onRestart(): void {
+    this.cancelAiTimer();
     this.store.reset();
     this.uiPhase = 'setup';
     this.aiDecisionLog = [];
@@ -167,6 +183,8 @@ export class GameComponent {
    */
   get misterXVisibleAt(): number | null {
     if (this.devOptions().alwaysRevealMisterX) return this.misterX().position;
+    // Wer selbst Mister X spielt, kennt natürlich seine eigene Position.
+    if (this.humanRole() === 'misterX') return this.misterX().position;
     if (this.winner() !== null) return this.misterX().position;
     const log = this.misterX().moveLog;
     if (log.length === 0) return null;
@@ -204,7 +222,15 @@ export class GameComponent {
 
     const detectiveId = this.currentTurn();
     const all = this.engine.getValidMovesForDetective(detectiveId);
-    return this.selectedTransport ? all.filter(m => m.transport === this.selectedTransport) : all;
+    if (this.selectedTransport) return all.filter(m => m.transport === this.selectedTransport);
+    // Ohne gewähltes Verkehrsmittel nur EIN Marker pro Station – sonst liegen mehrere
+    // klickbare Marker übereinander und der Klick verbraucht ein zufälliges Ticket.
+    const seen = new Set<number>();
+    return all.filter(m => {
+      if (seen.has(m.to)) return false;
+      seen.add(m.to);
+      return true;
+    });
   }
 
   get canUseBlack(): boolean {
@@ -216,6 +242,7 @@ export class GameComponent {
       this.phase() === 'misterXMove' &&
       !this.isAiTurn &&
       this.misterX().tickets.doubleMoves > 0 &&
+      this.engine.canMisterXDoubleMoveThisRound() &&
       !this.doubleMoveArmed
     );
   }
@@ -232,6 +259,22 @@ export class GameComponent {
 
   selectTransport(t: TransportType): void {
     this.selectedTransport = this.selectedTransport === t ? null : t;
+    this.pendingTransportChoice = null;
+  }
+
+  /** Auflösung einer mehrdeutigen Detektiv-Zielwahl (siehe pendingTransportChoice). */
+  choosePendingTransport(move: MoveOption): void {
+    this.pendingTransportChoice = null;
+    this.selectedTransport = move.transport;
+    this.onStationClicked(move);
+  }
+
+  cancelPendingTransport(): void {
+    this.pendingTransportChoice = null;
+  }
+
+  transportLabel(t: TransportType): string {
+    return t === TransportType.Black ? 'Black Ticket' : t;
   }
 
   armDoubleMove(): void {
@@ -251,6 +294,16 @@ export class GameComponent {
 
     try {
       if (this.phase() === 'detectiveMove') {
+        if (!this.selectedTransport) {
+          const options = this.engine
+            .getValidMovesForDetective(this.currentTurn())
+            .filter(m => m.to === move.to);
+          if (options.length > 1) {
+            this.pendingTransportChoice = options;
+            this.controlsOpen = true;
+            return;
+          }
+        }
         this.engine.executeDetectiveMove(this.currentTurn(), move.to, move.transport);
         this.resetSelection();
         this.maybeTriggerAiTurn();
@@ -300,39 +353,112 @@ export class GameComponent {
   private maybeTriggerAiTurn(): void {
     if (this.store.gameState().phase === 'gameOver') return;
     if (!this.isAiTurn) return;
+    if (this.aiTimer !== null) return; // es ist bereits ein KI-Zug geplant
 
-    setTimeout(() => this.runOneAiTurn(), AI_MOVE_DELAY_MS);
+    this.aiTimer = setTimeout(() => {
+      this.aiTimer = null;
+      this.runOneAiTurn();
+    }, AI_MOVE_DELAY_MS);
+  }
+
+  private cancelAiTimer(): void {
+    if (this.aiTimer !== null) {
+      clearTimeout(this.aiTimer);
+      this.aiTimer = null;
+    }
   }
 
   private runOneAiTurn(): void {
     const state = this.store.gameState();
-    if (state.phase === 'gameOver') return;
+    if (state.phase === 'gameOver' || !this.isAiTurn) return;
 
-    if (state.phase === 'detectiveMove') {
-      const detectiveId = state.currentTurn;
-      const decision = this.aiStrategies.getActiveDetectiveStrategy().decideMove(detectiveId);
-      if (decision) {
-        this.engine.executeDetectiveMove(detectiveId, decision.move.to, decision.move.transport);
-        this.logAiDecision(decision.rationale);
-      } else {
-        // Kein gültiger Zug für diesen Detektiv -> aussetzen (siehe Anleitung, "stehenbleiben").
-        this.engine.skipDetectiveTurn(detectiveId);
-        const d = state.detectives.find(det => det.id === detectiveId);
-        this.logAiDecision(`Detektiv ${d?.color ?? detectiveId} hat keinen gültigen Zug und setzt aus.`);
+    try {
+      if (state.phase === 'detectiveMove') {
+        this.runDetectiveAiTurn(state.currentTurn);
+      } else if (state.phase === 'misterXMove') {
+        this.runMisterXAiTurn();
       }
-    } else if (state.phase === 'misterXMove') {
-      const decision = this.aiStrategies.getActiveMisterXStrategy().decideMove();
-      if (decision) {
-        if (decision.secondMove) {
-          this.engine.executeMisterXDoubleMove(decision.move, decision.secondMove);
-        } else {
-          this.engine.executeMisterXMove(decision.move.to, decision.move.transport);
-        }
-        this.logAiDecision(decision.rationale);
-      }
+    } catch (error) {
+      // Eine fehlerhafte Strategie darf die Partie nicht einfrieren: auf einen
+      // garantiert gültigen Zug der Engine ausweichen.
+      console.error('[GameComponent] KI-Zug fehlgeschlagen, nutze Fallback:', error);
+      this.runFallbackAiTurn();
     }
 
     this.maybeTriggerAiTurn();
+  }
+
+  private runDetectiveAiTurn(detectiveId: string): void {
+    const decision = this.aiStrategies.getActiveDetectiveStrategy().decideMove(detectiveId);
+    if (decision) {
+      this.engine.executeDetectiveMove(detectiveId, decision.move.to, decision.move.transport);
+      this.logAiDecision(decision.rationale);
+      return;
+    }
+    const fallback = this.engine.getValidMovesForDetective(detectiveId)[0];
+    const color = this.store.getDetective(detectiveId)?.color ?? detectiveId;
+    if (fallback) {
+      this.engine.executeDetectiveMove(detectiveId, fallback.to, fallback.transport);
+      this.logAiDecision(`Detektiv ${color}: Strategie lieferte keinen Zug – Ersatzzug nach ${fallback.to}.`);
+    } else {
+      // Kein gültiger Zug für diesen Detektiv -> aussetzen (siehe Anleitung, "stehenbleiben").
+      this.engine.skipDetectiveTurn(detectiveId);
+      this.logAiDecision(`Detektiv ${color} hat keinen gültigen Zug und setzt aus.`);
+    }
+  }
+
+  private runMisterXAiTurn(): void {
+    const decision = this.aiStrategies.getActiveMisterXStrategy().decideMove();
+    if (decision) {
+      if (decision.secondMove) {
+        this.engine.executeMisterXDoubleMove(decision.move, decision.secondMove);
+      } else {
+        this.engine.executeMisterXMove(decision.move.to, decision.move.transport);
+      }
+      this.logMisterXDecision(decision.rationale, decision.move, decision.secondMove);
+      return;
+    }
+    const fallback = this.engine.getAllValidMovesForMisterX()[0];
+    if (fallback) {
+      this.engine.executeMisterXMove(fallback.to, fallback.transport);
+      this.logMisterXDecision('Mister-X-Strategie lieferte keinen Zug – Ersatzzug.', fallback);
+    }
+    // Ohne jeden gültigen Zug hat die Engine das Spiel bereits beendet (eingekesselt).
+  }
+
+  /** Letztes Sicherheitsnetz nach einer Exception in einer Strategie. */
+  private runFallbackAiTurn(): void {
+    try {
+      const state = this.store.gameState();
+      if (state.phase === 'detectiveMove') {
+        const move = this.engine.getValidMovesForDetective(state.currentTurn)[0];
+        if (move) this.engine.executeDetectiveMove(state.currentTurn, move.to, move.transport);
+        else this.engine.skipDetectiveTurn(state.currentTurn);
+      } else if (state.phase === 'misterXMove') {
+        const move = this.engine.getAllValidMovesForMisterX()[0];
+        if (move) this.engine.executeMisterXMove(move.to, move.transport);
+      }
+    } catch (error) {
+      console.error('[GameComponent] Auch der Fallback-Zug ist fehlgeschlagen:', error);
+    }
+  }
+
+  /**
+   * Die Begründungen der Mister-X-KI enthalten seine Zielstation. Spielt der Mensch
+   * die Detektive (und ist der Entwicklungsmodus aus), wird daher nur das öffentlich
+   * Sichtbare geloggt – genau das, was auch am Spieltisch auf der Fahrtentafel landet.
+   */
+  private logMisterXDecision(rationale: string, move: MoveOption, secondMove?: MoveOption): void {
+    const hidden = this.humanRole() === 'detectives' && !this.devOptions().alwaysRevealMisterX;
+    if (!hidden) {
+      this.logAiDecision(rationale);
+      return;
+    }
+    this.logAiDecision(
+      secondMove
+        ? `Mister X macht einen Doppelzug (${this.transportLabel(move.transport)}, ${this.transportLabel(secondMove.transport)}).`
+        : `Mister X ist mit ${this.transportLabel(move.transport)} gezogen.`
+    );
   }
 
   private logAiDecision(text: string): void {
@@ -345,6 +471,7 @@ export class GameComponent {
 
   private resetSelection(): void {
     this.selectedTransport = null;
+    this.pendingTransportChoice = null;
     this.doubleMoveArmed = false;
     this.doubleMoveFirstStep = null;
   }

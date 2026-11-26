@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Output } from '@angular/core';
+import { GameGraphService } from '../../core/services/game-graph.service';
 import { FormsModule } from '@angular/forms';
 import { BoardVariant } from '../../core/models/station.model';
 import { DetectiveColor } from '../../core/models/player.model';
@@ -19,6 +20,18 @@ export interface RulebookSection {
 }
 
 const ALL_COLORS: DetectiveColor[] = ['blau', 'gelb', 'gruen', 'rot', 'schwarz'];
+
+/**
+ * Startkarten des Originalspiels. Die Startpunkte sind so gewählt, dass niemand direkt
+ * neben einem Gegner beginnt – im Gegensatz zu einer freien Zufallsauswahl aus 1–199.
+ * Hinweis: Bei Bedarf mit den physischen Startkarten der eigenen Ausgabe abgleichen.
+ */
+export const DETECTIVE_START_CARDS: readonly number[] = [
+  13, 26, 29, 34, 50, 53, 91, 94, 103, 112, 117, 123, 138, 141, 155, 174
+];
+export const MISTER_X_START_CARDS: readonly number[] = [
+  35, 45, 51, 71, 78, 104, 106, 127, 132, 146, 166, 170, 172
+];
 
 /**
  * Wortwörtlicher Text der Original-Spielanleitung (Ravensburger Spiele Nr. 604 51427,
@@ -133,7 +146,7 @@ export class SetupComponent {
   /** Entwicklungsmodus: Mister X immer sichtbar, zu Kontrollzwecken beim Testen der KI.
    *  Checkbox bewusst separat vom eigentlichen Regelwerk gehalten – vor "echten" Partien
    *  einfach deaktivieren bzw. dieses Feld später ganz entfernen. */
-  alwaysRevealMisterX = true;
+  alwaysRevealMisterX = false;
 
   /** Editierbare Startpositionen – Standard: zufällig, aber vor Spielstart frei anpassbar
    *  (z. B. anhand der physischen Startkarten aus der Originalspielschachtel). */
@@ -144,7 +157,7 @@ export class SetupComponent {
   /** Steuert die einklappbare Spielanleitung (siehe RULEBOOK_SECTIONS oben). */
   rulebookOpen = false;
 
-  constructor() {
+  constructor(private readonly graph: GameGraphService) {
     this.regenerateSlots();
   }
 
@@ -164,28 +177,67 @@ export class SetupComponent {
     this.regenerateSlots();
   }
 
+  /** Zieht Startkarten wie im Original: Detektive und Mister X aus ihren jeweiligen Stapeln. */
   regenerateSlots(): void {
-    const stations = this.pickDistinctRandomStations(this.detectiveCount + 1);
-    this.misterXStart = stations[0];
-    this.slots = ALL_COLORS.slice(0, this.detectiveCount).map((color, i) => ({
+    const count = Number(this.detectiveCount);
+    const detectiveCards = this.shuffle([...DETECTIVE_START_CARDS]).slice(0, count);
+    const misterXCards = MISTER_X_START_CARDS.filter(c => !detectiveCards.includes(c));
+    this.misterXStart = this.shuffle([...misterXCards])[0];
+    this.slots = ALL_COLORS.slice(0, count).map((color, i) => ({
       color,
-      startStation: stations[i + 1]
+      startStation: detectiveCards[i]
     }));
   }
 
-  private pickDistinctRandomStations(count: number): number[] {
-    const chosen = new Set<number>();
-    while (chosen.size < count) {
-      chosen.add(1 + Math.floor(Math.random() * this.maxStation));
+  private shuffle<T>(items: T[]): T[] {
+    for (let i = items.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [items[i], items[j]] = [items[j], items[i]];
     }
-    return Array.from(chosen);
+    return items;
+  }
+
+  /**
+   * Prüft die (ggf. von Hand geänderten) Startpositionen: gültige Stationsnummer und
+   * keine zwei Figuren auf demselben Punkt ("Auf einem Punkt dürfen nie zwei Spielfiguren stehen").
+   */
+  get validationErrors(): string[] {
+    const errors: string[] = [];
+    const entries: { label: string; station: unknown }[] = [
+      { label: 'Mister X', station: this.misterXStart },
+      ...this.slots.map(s => ({ label: `Detektiv ${s.color}`, station: s.startStation }))
+    ];
+
+    for (const e of entries) {
+      const n = Number(e.station);
+      const isValid =
+        e.station !== null && e.station !== '' && Number.isInteger(n) &&
+        n >= 1 && n <= this.maxStation && this.graph.getStation(this.variant, n) !== undefined;
+      if (!isValid) {
+        errors.push(`${e.label}: „${e.station ?? ''}" ist keine gültige Station (1–${this.maxStation}).`);
+      }
+    }
+
+    const seen = new Map<number, string>();
+    for (const e of entries) {
+      const n = Number(e.station);
+      const other = seen.get(n);
+      if (other) {
+        errors.push(`${e.label} und ${other} starten beide auf Station ${n}.`);
+      } else {
+        seen.set(n, e.label);
+      }
+    }
+
+    return errors;
   }
 
   submit(): void {
+    if (this.validationErrors.length > 0) return;
     this.startGame.emit({
       variant: this.variant,
-      detectiveSetup: this.slots,
-      misterXStart: this.misterXStart,
+      detectiveSetup: this.slots.map(s => ({ color: s.color, startStation: Number(s.startStation) })),
+      misterXStart: Number(this.misterXStart),
       humanRole: this.humanRole,
       alwaysRevealMisterX: this.alwaysRevealMisterX
     });

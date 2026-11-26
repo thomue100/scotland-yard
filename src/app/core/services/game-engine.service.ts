@@ -38,7 +38,7 @@ export class GameEngineService {
     detectiveSetup: { color: DetectiveColor; startStation: number }[],
     misterXStart: number,
     humanRole: 'misterX' | 'detectives' = 'misterX',
-    alwaysRevealMisterX = true
+    alwaysRevealMisterX = false
   ): void {
     const detectives: Detective[] = detectiveSetup.map((d, index) => ({
       id: `detective-${index}`,
@@ -65,6 +65,8 @@ export class GameEngineService {
       humanRole,
       devOptions: { alwaysRevealMisterX }
     }));
+
+    this.checkMisterXStuck();
   }
 
   // ---------------------------------------------------------------------
@@ -134,6 +136,10 @@ export class GameEngineService {
 
     if (state.phase !== 'misterXMove') {
       return { valid: false, reason: 'Mister X ist gerade nicht am Zug.' };
+    }
+
+    if (this.isOccupiedByDetective(toStation)) {
+      return { valid: false, reason: `Station ${toStation} ist von einem Detektiv besetzt.` };
     }
 
     if (transport === TransportType.Black) {
@@ -221,6 +227,9 @@ export class GameEngineService {
     if (state.misterX.tickets.doubleMoves <= 0) {
       return { valid: false, reason: 'Keine Doppelzugkarte mehr verfügbar.' };
     }
+    if (!this.canMisterXDoubleMoveThisRound()) {
+      return { valid: false, reason: 'Ein Doppelzug würde über die letzte Runde hinausgehen.' };
+    }
 
     const firstCheck = this.validateSingleHop(state.misterX.position, step1.to, step1.transport, state.misterX.tickets);
     if (!firstCheck.valid) {
@@ -234,6 +243,12 @@ export class GameEngineService {
     }
 
     return { valid: true };
+  }
+
+  /** Ein Doppelzug belegt zwei Runden – er darf nicht über die letzte Runde (maxRounds) hinausgehen. */
+  canMisterXDoubleMoveThisRound(): boolean {
+    const state = this.store.gameState();
+    return state.round + 2 <= state.maxRounds;
   }
 
   executeMisterXDoubleMove(step1: MoveOption, step2: MoveOption): void {
@@ -314,6 +329,7 @@ export class GameEngineService {
     this.advanceToNextDetectiveOrMisterX();
     this.refreshDetectiveCanMoveFlags();
     this.checkAllDetectivesStuck();
+    this.checkMisterXStuck();
   }
 
   /**
@@ -332,6 +348,7 @@ export class GameEngineService {
     }
     this.advanceToNextDetectiveOrMisterX();
     this.checkAllDetectivesStuck();
+    this.checkMisterXStuck();
   }
 
   /** Liefert alle für einen Detektiv aktuell gültigen Ziel/Verkehrsmittel-Kombinationen. */
@@ -359,31 +376,7 @@ export class GameEngineService {
    */
   getValidMovesForMisterX(selectedTransport: TransportType): MoveOption[] {
     const state = this.store.gameState();
-    const from = state.misterX.position;
-
-    if (selectedTransport === TransportType.Black) {
-      if (state.misterX.tickets.black <= 0) return [];
-      const seen = new Set<number>();
-      const result: MoveOption[] = [];
-      for (const n of this.graph.getNeighbors(from)) {
-        if (!seen.has(n.to)) {
-          seen.add(n.to);
-          result.push({ to: n.to, transport: TransportType.Black });
-        }
-      }
-      return result;
-    }
-
-    if (selectedTransport === TransportType.Boot) {
-      return []; // Boot ist nur über Black Ticket ansteuerbar, kein eigener Menüpunkt
-    }
-
-    // Taxi/Bus/U-Bahn sind bei Mister X unbegrenzt (siehe Anleitung, "Der Ticket-Vorrat") –
-    // kein Bestandscheck nötig, nur die Kante muss existieren.
-    return this.graph
-      .getNeighbors(from)
-      .filter(n => n.transport === selectedTransport)
-      .map(n => ({ to: n.to, transport: selectedTransport }));
+    return this.misterXMovesFrom(state.misterX.position, selectedTransport, state.misterX.tickets);
   }
 
   /**
@@ -392,23 +385,41 @@ export class GameEngineService {
    * Berücksichtigung der nach dem ersten Teilzug verbleibenden Tickets.
    */
   getValidSecondHopOptions(fromStation: number, selectedTransport: TransportType, ticketsAfterFirstHop: TicketInventory): MoveOption[] {
+    return this.misterXMovesFrom(fromStation, selectedTransport, ticketsAfterFirstHop);
+  }
+
+  /** Alle gültigen Mister-X-Züge über alle Verkehrsmittel (inkl. Black), z. B. als KI-Fallback. */
+  getAllValidMovesForMisterX(): MoveOption[] {
+    return [TransportType.Taxi, TransportType.Bus, TransportType.UBahn, TransportType.Black]
+      .flatMap(t => this.getValidMovesForMisterX(t));
+  }
+
+  /**
+   * Gemeinsame Zuggenerierung für Mister X. Stationen, auf denen ein Detektiv steht,
+   * sind ausgeschlossen ("Auf einem Punkt dürfen nie zwei Spielfiguren stehen").
+   * Taxi/Bus/U-Bahn sind bei Mister X unbegrenzt (siehe Anleitung, "Der Ticket-Vorrat") –
+   * kein Bestandscheck nötig, nur die Kante muss existieren. Boot nur per Black Ticket.
+   */
+  private misterXMovesFrom(from: number, selectedTransport: TransportType, tickets: TicketInventory): MoveOption[] {
+    if (selectedTransport === TransportType.Boot) return [];
+    const occupied = new Set(this.store.gameState().detectives.map(d => d.position));
+
     if (selectedTransport === TransportType.Black) {
-      if (ticketsAfterFirstHop.black <= 0) return [];
+      if (tickets.black <= 0) return [];
       const seen = new Set<number>();
       const result: MoveOption[] = [];
-      for (const n of this.graph.getNeighbors(fromStation)) {
-        if (!seen.has(n.to)) {
+      for (const n of this.graph.getNeighbors(from)) {
+        if (!seen.has(n.to) && !occupied.has(n.to)) {
           seen.add(n.to);
           result.push({ to: n.to, transport: TransportType.Black });
         }
       }
       return result;
     }
-    if (selectedTransport === TransportType.Boot) return [];
-    // Taxi/Bus/U-Bahn sind bei Mister X unbegrenzt, siehe getValidMovesForMisterX.
+
     return this.graph
-      .getNeighbors(fromStation)
-      .filter(n => n.transport === selectedTransport)
+      .getNeighbors(from)
+      .filter(n => n.transport === selectedTransport && !occupied.has(n.to))
       .map(n => ({ to: n.to, transport: selectedTransport }));
   }
 
@@ -418,6 +429,11 @@ export class GameEngineService {
     transport: TransportType,
     tickets: TicketInventory
   ): MoveValidationResult {
+    // Gilt für BEIDE Teilzüge eines Doppelzugs: auch der Zwischenpunkt darf nicht
+    // auf einem Detektiv liegen ("Auf einem Punkt dürfen nie zwei Spielfiguren stehen").
+    if (this.isOccupiedByDetective(to)) {
+      return { valid: false, reason: `Station ${to} ist von einem Detektiv besetzt.` };
+    }
     if (transport === TransportType.Black) {
       const anyConnection = this.graph.getNeighbors(from).some(n => n.to === to);
       if (!anyConnection) return { valid: false, reason: `Keine Verbindung von ${from} nach ${to}.` };
@@ -491,6 +507,23 @@ export class GameEngineService {
   private checkMisterXCaughtByStandingDetective(): void {
     const state = this.store.gameState();
     if (state.detectives.some(d => d.position === state.misterX.position)) {
+      this.store.patch(s => ({ ...s, phase: 'gameOver', winner: 'detectives' }));
+    }
+  }
+
+  private isOccupiedByDetective(station: number): boolean {
+    return this.store.gameState().detectives.some(d => d.position === station);
+  }
+
+  /**
+   * Ist Mister X am Zug, aber sämtliche Nachbarstationen sind von Detektiven besetzt
+   * (auch per Black Ticket kein Ausweg), ist er eingekesselt – die Detektive gewinnen.
+   * Ohne diese Prüfung würde das Spiel in diesem Fall hängen bleiben.
+   */
+  private checkMisterXStuck(): void {
+    const state = this.store.gameState();
+    if (state.phase !== 'misterXMove') return;
+    if (this.getAllValidMovesForMisterX().length === 0) {
       this.store.patch(s => ({ ...s, phase: 'gameOver', winner: 'detectives' }));
     }
   }

@@ -98,7 +98,7 @@ export class MisterXHeuristicStrategyService implements MisterXStrategy {
     if (!best) return null; // wirklich kein Zug mehr möglich (weder regulär noch Black)
 
     // Doppelzug prüfen: lohnt er sich deutlich mehr als der beste Einzelzug?
-    if (state.misterX.tickets.doubleMoves > 0) {
+    if (state.misterX.tickets.doubleMoves > 0 && this.engine.canMisterXDoubleMoveThisRound()) {
       const bestDouble = this.findBestDoubleMove(state);
       if (bestDouble && bestDouble.score > best.score + this.DOUBLE_MOVE_MARGIN) {
         return {
